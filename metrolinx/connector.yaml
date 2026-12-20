@@ -1,0 +1,6 @@
+id: "custom.metrolinx"
+title: "Metrolinx GO Transit"
+description: "Check GO Transit and UP Express next departures, service alerts, schedule exceptions and Union departures through the Metrolinx Open Data API."
+include_in_prompt: true
+require_auth: true
+aliases: ["GO Transit", "GO train", "Metrolinx", "UP Express"]
