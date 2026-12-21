@@ -9,14 +9,19 @@ Sources:
   redistribute the data.
 - Bank of Canada Valet API (chartered-bank posted mortgage rates, prime,
   bond yields). Free, no key. Attribution: Bank of Canada.
+- TRREB Market Watch monthly PDFs (public, trreb.ca): aggregate municipal
+  sales/average/median by home type, as published by the board. Copyright
+  Toronto Regional Real Estate Board; fetched at runtime for the user's own
+  reference with attribution, not redistributed. Commercial republication
+  would need TRREB's permission.
 - Calculators are pure math (mortgage payment, stress test, CMHC premium,
   Ontario/Toronto land transfer tax, rent-vs-buy sketch).
 
 Not financial advice. No listing/sold data is fetched; use the `links`
 command to open HouseSigma/Realtor.ca searches under your own account.
 """
-import argparse, io, json, math, os, re, sys, time, urllib.request
-import zipfile
+import argparse, io, json, math, os, re, sys, time, urllib.error, urllib.request
+import zipfile, zlib
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from pathlib import Path
@@ -246,6 +251,210 @@ def listing_links(query):
             "realtor_ca": f"https://www.realtor.ca/map#view=list&query={q}"}
 
 
+# ---------- TRREB Market Watch ----------
+# Public monthly PDF: .../market-watch/mwYYMM.pdf. Municipal tables are
+# page pairs (area page, Toronto-district page) in a fixed home-type order;
+# page indices below are 0-based and verified against Sep-Nov 2026 issues.
+TRREB_URL = "https://trreb.ca/wp-content/files/market-stats/market-watch/mw{yymm}.pdf"
+MARKET_TYPES = {"all": 2, "detached": 6, "semi-detached": 8,
+                "townhouse": 10, "condo-townhouse": 12,
+                "condo-apartment": 14, "link": 16}
+
+
+def _pdf_objects(d):
+    objs = {}
+    for m in re.finditer(rb'(?:^|[\r\n])(\d+)\s+0\s+obj\b', d):
+        num, start = int(m.group(1)), m.end()
+        body = d[start:d.find(b'endobj', start)]
+        si = body.find(b'stream')
+        if si < 0:
+            objs[num] = (body, None); continue
+        s = si + 6
+        if body[s:s+2] == b'\r\n': s += 2
+        elif body[s:s+1] in (b'\r', b'\n'): s += 1
+        stream = body[s:body.rfind(b'endstream')].rstrip(b'\r\n')
+        if b'FlateDecode' in body[:si]:
+            try: stream = zlib.decompress(stream)
+            except zlib.error: stream = None
+        objs[num] = (body[:si], stream)
+    extra = {}
+    for dictb, stream in list(objs.values()):
+        if stream and b'/ObjStm' in dictb:
+            first = int(re.search(rb'/First\s+(\d+)', dictb).group(1))
+            head = stream[:first].split()
+            pairs = [(int(head[i]), int(head[i+1])) for i in range(0, len(head), 2)]
+            for i, (onum, off) in enumerate(pairs):
+                nxt = pairs[i+1][1] if i+1 < len(pairs) else len(stream) - first
+                extra[onum] = (stream[first+off:first+nxt], None)
+    objs.update(extra)
+    return objs
+
+
+def _parse_cmap(stream):
+    m = {}
+    if not stream:
+        return m
+    for block in re.findall(rb'beginbfchar(.*?)endbfchar', stream, re.S):
+        for a, b in re.findall(rb'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', block):
+            m[int(a, 16)] = bytes.fromhex(b.decode()).decode('utf-16-be', 'replace')
+    for block in re.findall(rb'beginbfrange(.*?)endbfrange', stream, re.S):
+        for a, b, c in re.findall(rb'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', block):
+            for i in range(int(b, 16) - int(a, 16) + 1):
+                m[int(a, 16) + i] = chr(int(c, 16) + i)
+        for a, b, arr in re.findall(rb'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[(.*?)\]', block, re.S):
+            for i, v in enumerate(re.findall(rb'<([0-9A-Fa-f]+)>', arr)):
+                m[int(a, 16) + i] = bytes.fromhex(v.decode()).decode('utf-16-be', 'replace')
+    return m
+
+
+def pdf_page_texts(d):
+    """Extract text per page, stdlib only (FlateDecode + ToUnicode CMaps)."""
+    objs = _pdf_objects(d)
+    font_cmap = {}
+    for num, (dictb, _) in objs.items():
+        tu = re.search(rb'/ToUnicode\s+(\d+)\s+0\s+R', dictb)
+        if tu and int(tu.group(1)) in objs:
+            font_cmap[num] = _parse_cmap(objs[int(tu.group(1))][1])
+    def walk(num):
+        dictb = objs[num][0]
+        if re.search(rb'/Type\s*/Page\b', dictb):
+            return [num]
+        k = re.search(rb'/Kids\s*\[(.*?)\]', dictb, re.S)
+        out = []
+        if k:
+            for x in re.findall(rb'(\d+)\s+0\s+R', k.group(1)):
+                out += walk(int(x))
+        return out
+    root = None
+    for dictb, _ in objs.values():
+        if re.search(rb'/Type\s*/Catalog\b', dictb):
+            mm = re.search(rb'/Pages\s+(\d+)\s+0\s+R', dictb)
+            if mm: root = int(mm.group(1))
+    if root is None:
+        raise RuntimeError("PDF has no page tree; layout may have changed")
+    pages = []
+    for pnum in walk(root):
+        dictb = objs[pnum][0]
+        res = dictb
+        rm = re.search(rb'/Resources\s+(\d+)\s+0\s+R', dictb)
+        if rm: res = objs[int(rm.group(1))][0]
+        fonts = {n.decode(): int(r) for n, r in
+                 re.findall(rb'/([A-Za-z0-9_]+)\s+(\d+)\s+0\s+R', res)
+                 if int(r) in font_cmap}
+        streams = []
+        cont = re.search(rb'/Contents\s+(\d+)\s+0\s+R', dictb)
+        if cont:
+            streams = [objs[int(cont.group(1))][1]]
+        else:
+            cm = re.search(rb'/Contents\s*\[(.*?)\]', dictb, re.S)
+            if cm:
+                streams = [objs[int(x)][1] for x in re.findall(rb'(\d+)\s+0\s+R', cm.group(1))]
+        parts, cur = [], None
+        for st in streams:
+            if not st: continue
+            for tok in re.finditer(
+                    rb'/([A-Za-z0-9_]+)\s+[\d.]+\s+Tf|\[(.*?)\]\s*TJ|<([0-9A-Fa-f]+)>\s*Tj',
+                    st, re.S):
+                g = tok.groups()
+                if g[0]:
+                    cur = g[0].decode()
+                else:
+                    cmap = font_cmap.get(fonts.get(cur), {})
+                    hexes = (re.findall(rb'<([0-9A-Fa-f]+)>', g[1])
+                             if g[1] is not None else [g[2]])
+                    for hx in hexes:
+                        b = bytes.fromhex(hx.decode())
+                        for i in range(0, len(b) - 1, 2):
+                            parts.append(cmap.get(int.from_bytes(b[i:i+2], 'big'), ''))
+        pages.append(''.join(parts))
+    return pages
+
+
+def parse_market_row(page_text, municipality):
+    """'Markham87$121,711,623$1,398,984$1,300,000173...' -> dict or None."""
+    name = re.escape(municipality)
+    money_re = r'(\d{1,3}(?:,\d{3})+)'
+    m = re.search(name + r'([\d,]+)\$' + money_re + r'\$' + money_re +
+                  r'\$' + money_re, page_text)
+    if m:
+        sales, vol, avg, med = (int(x.replace(',', '')) for x in m.groups())
+        return {"sales": sales, "dollar_volume": vol,
+                "average_price": avg, "median_price": med}
+    if re.search(name + r'0{2,}', page_text):
+        return {"sales": 0, "dollar_volume": 0,
+                "average_price": None, "median_price": None}
+    return None
+
+
+def _month_shift(y, m, delta):
+    t = y * 12 + (m - 1) + delta
+    return t // 12, t % 12 + 1
+
+
+def market_watch_pdf(year, month):
+    """Download (cached permanently; monthly issue) one Market Watch PDF."""
+    yymm = f"{year % 100:02d}{month:02d}"
+    cache = CACHE / "trreb"
+    cache.mkdir(parents=True, exist_ok=True)
+    f = cache / f"mw{yymm}.pdf"
+    if f.exists() and f.stat().st_size > 100_000:
+        return f.read_bytes(), TRREB_URL.format(yymm=yymm)
+    url = TRREB_URL.format(yymm=yymm)
+    try:
+        data = fetch(url, timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None, url
+        raise
+    if not data.startswith(b'%PDF'):
+        return None, url
+    f.write_bytes(data)
+    return data, url
+
+
+def market(municipality, home_type="detached", months=3, today=None):
+    """Recent-month municipal stats from TRREB Market Watch PDFs."""
+    if home_type not in MARKET_TYPES:
+        raise ValueError(f"type must be one of {', '.join(MARKET_TYPES)}")
+    today = today or date.today()
+    # Latest issue is for last month, published early this month; probe back.
+    y, m = _month_shift(today.year, today.month, -1)
+    found = []
+    for _ in range(months + 3):
+        if len(found) >= months:
+            break
+        data, url = market_watch_pdf(y, m)
+        if data:
+            found.append((y, m, data, url))
+        y, m = _month_shift(y, m, -1)
+    if not found:
+        raise RuntimeError("no TRREB Market Watch PDF found for recent months; "
+                           "URL pattern may have changed")
+    rows = []
+    for y, m, data, url in reversed(found):
+        pages = pdf_page_texts(data)
+        idx = MARKET_TYPES[home_type]
+        row = None
+        for pi in (idx, idx + 1):  # area page, then Toronto-district page
+            if pi < len(pages) and 'Sales Dollar Volume' in pages[pi]:
+                row = parse_market_row(pages[pi], municipality)
+                if row:
+                    break
+        if row is None:
+            raise RuntimeError(
+                f"{municipality!r} not found in {y}-{m:02d} Market Watch "
+                f"{home_type} table; check spelling (e.g. Markham, "
+                f"Richmond Hill, Toronto W01) or PDF layout changed")
+        rows.append({"month": f"{y}-{m:02d}", **row, "source_url": url})
+    tot_sales = sum(r["sales"] for r in rows)
+    weighted = (sum(r["sales"] * r["average_price"] for r in rows
+                    if r["average_price"]) / tot_sales) if tot_sales else None
+    return {"municipality": municipality, "type": home_type, "months": rows,
+            "total_sales": tot_sales, "weighted_average_price": weighted,
+            "source": "TRREB Market Watch (copyright Toronto Regional Real "
+                      "Estate Board; aggregate stats as published)"}
+
+
 # ---------- CLI ----------
 def money(v):
     return f"${v:,.0f}"
@@ -270,6 +479,9 @@ def main(argv=None):
     rv.add_argument("down_pct", type=float); rv.add_argument("rate", type=float)
     rv.add_argument("monthly_rent", type=float); rv.add_argument("years", type=int, nargs="?", default=5)
     li = sub.add_parser("links"); li.add_argument("query")
+    mk = sub.add_parser("market"); mk.add_argument("municipality")
+    mk.add_argument("type", nargs="?", default="detached", choices=list(MARKET_TYPES))
+    mk.add_argument("months", type=int, nargs="?", default=3)
     a = p.parse_args(argv)
 
     if a.cmd in ("benchmark", "boards"):
@@ -294,9 +506,22 @@ def main(argv=None):
         result = rent_vs_buy(a.price, a.down_pct, a.rate, a.monthly_rent, a.years)
     elif a.cmd == "links":
         result = listing_links(a.query)
+    elif a.cmd == "market":
+        result = market(a.municipality, a.type, a.months)
 
     if a.json:
         print(json.dumps(result, indent=2))
+    elif a.cmd == "market":
+        print(f"{result['municipality']} — {result['type']}")
+        for r in result["months"]:
+            avg = money(r["average_price"]) if r["average_price"] else "n/a"
+            med = money(r["median_price"]) if r["median_price"] else "n/a"
+            print(f"{r['month']}: {r['sales']} sales, average {avg}, median {med}")
+        if result["weighted_average_price"]:
+            print(f"weighted average ({result['total_sales']} sales): "
+                  f"{money(result['weighted_average_price'])}")
+        print(result["source"])
+        print(DISCLAIMER)
     else:
         for k, v in result.items():
             if isinstance(v, float):

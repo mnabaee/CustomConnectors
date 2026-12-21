@@ -3,6 +3,10 @@
 Canadian housing statistics from open data, as a small read-only CLI
 (Python 3, standard library only, no API keys):
 
+- **Municipal market stats** (GTA): sales count, average and median sold
+  price by municipality and home type for recent months, with weighted
+  average (TRREB Market Watch monthly PDFs, parsed with a stdlib PDF
+  text extractor).
 - **Benchmark prices** by real-estate board and property type, with
   month-over-month and year-over-year change (CREA MLS Home Price Index).
 - **Mortgage and bond rates** (Bank of Canada Valet API: chartered-bank
@@ -17,6 +21,7 @@ Canadian housing statistics from open data, as a small read-only CLI
 ## Usage
 
 ```bash
+python3 bin/housing.py market Markham detached 3
 python3 bin/housing.py boards
 python3 bin/housing.py benchmark GREATER_TORONTO
 python3 bin/housing.py benchmark CALGARY apartment
@@ -27,8 +32,8 @@ python3 bin/housing.py rent-vs-buy 900000 20 4.5 2800 5
 python3 bin/housing.py links "Markham detached"
 ```
 
-Add `--json` before the subcommand for machine-readable output. The CREA
-HPI Excel package is downloaded once and cached for 7 days in
+Add `--json` before the subcommand for machine-readable output. The CREA HPI Excel package is cached for 7 days and TRREB Market Watch
+PDFs are cached per monthly issue in
 `~/.cache/canada-housing/` (override with `CANADA_HOUSING_CACHE`).
 
 ## Data sources and licences
@@ -40,6 +45,12 @@ HPI Excel package is downloaded once and cached for 7 days in
   consent, and CREA must be attributed as the source. This tool fetches the
   data at runtime for your own reference and does not redistribute it. If
   you build a public or commercial product on it, get CREA's consent first.
+- **TRREB Market Watch** — public monthly PDFs at
+  https://trreb.ca/wp-content/files/market-stats/market-watch/ (mwYYMM.pdf).
+  Copyright Toronto Regional Real Estate Board. This tool fetches the
+  board's published aggregate statistics at runtime for your own
+  reference, with attribution, and does not redistribute them. Commercial
+  republication would need TRREB's permission.
 - **Bank of Canada Valet API** — https://www.bankofcanada.ca/valet/.
   Free, no key; attribute the Bank of Canada.
 - Calculators are original math based on published Canadian rules
@@ -62,4 +73,4 @@ python3 -m unittest discover -s tests
 ## Licence
 
 MIT — see [LICENSE](LICENSE). The licence covers this code only, not the
-CREA or Bank of Canada data it fetches.
+CREA, TRREB, or Bank of Canada data it fetches.

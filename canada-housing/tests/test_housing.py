@@ -65,5 +65,29 @@ class Parser(unittest.TestCase):
         html = '<a href="https://www.crea.ca/files/MLS_HPI_DEC15-EN.zip">x</a>'
         self.assertTrue(h.find_hpi_zip_url(html).endswith(".zip"))
 
+class MarketWatch(unittest.TestCase):
+    # Fixture text as extracted from the real Nov 2026 Market Watch PDF
+    # detached table (Markham row), verified Dec 20, 2026.
+    PAGE = ("AreaDerivedSales Dollar Volume Average Price Median Price New "
+            "Listings Active Listings Avg. SP/LP Avg. LDOM York Region"
+            "Markham87$121,711,623$1,398,984$1,300,00017340197%29"
+            "Newmarket35$37,186,365$1,062,468$1,040,0008516697%25"
+            "King000")
+    def test_parse_row(self):
+        r = h.parse_market_row(self.PAGE, "Markham")
+        self.assertEqual(r, {"sales": 87, "dollar_volume": 121711623,
+                             "average_price": 1398984, "median_price": 1300000})
+    def test_parse_zero_and_missing(self):
+        self.assertEqual(h.parse_market_row(self.PAGE, "King")["sales"], 0)
+        self.assertIsNone(h.parse_market_row(self.PAGE, "Nowhere"))
+    def test_cmap(self):
+        cmap = h._parse_cmap(b"1 beginbfchar\n<0003> <0020>\nendbfchar\n"
+                             b"1 beginbfrange\n<0013> <0015> <0030>\nendbfrange")
+        self.assertEqual(cmap[3], " ")
+        self.assertEqual(cmap[0x14], "1")
+    def test_month_shift(self):
+        self.assertEqual(h._month_shift(2026, 1, -1), (2025, 12))
+        self.assertEqual(h._month_shift(2026, 11, -2), (2026, 9))
+
 if __name__ == "__main__":
     unittest.main()
