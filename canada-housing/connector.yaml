@@ -1,0 +1,6 @@
+id: "custom.canada-housing"
+title: "Canada Housing Stats"
+description: "Canadian housing benchmark prices (CREA MLS HPI), Bank of Canada mortgage/bond rates, and mortgage, land-transfer-tax and rent-vs-buy calculators. Open data only, no listing or sold data."
+include_in_prompt: true
+require_auth: false
+aliases: ["housing stats", "benchmark price", "MLS HPI", "mortgage calculator", "land transfer tax"]

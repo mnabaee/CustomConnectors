@@ -1,0 +1,6 @@
+id: "custom.rial-rates"
+title: "Rial Rates (CAD/IRR)"
+description: "Iranian rial Tehran free-market exchange rates (CAD, USD, EUR and more) via the free NerkhAra API: current rate in toman and rial, conversion with shop spread, history, and free-market vs exchange-centre comparison."
+include_in_prompt: true
+require_auth: false
+aliases: ["rial rates", "CAD IRR", "dollar rate", "toman", "nerkh", "نرخ دلار", "نرخ ارز"]
